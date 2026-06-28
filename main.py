@@ -12,10 +12,11 @@ import matplotlib.pyplot as plt
 import time
 from db_manager import Db
 import threading
-import time
 
 
-def good_brightness(frame: np.ndarray, min_threshold: float = 50, max_threshold: float = 200) -> tuple[bool, float]:
+def good_brightness(
+    frame: np.ndarray, min_threshold: float = 50, max_threshold: float = 200
+) -> tuple[bool, float]:
     brightness = float(np.mean(frame))
     return brightness > min_threshold and brightness < max_threshold, brightness
 
@@ -28,25 +29,36 @@ class SharpCandidate:
     sharpness: float
     brightness: float
     elapsed: float
+    occlusion90: float
+    occlusion30: float
 
 
-def keep_top_candidates(candidates: list[SharpCandidate], candidate: SharpCandidate, limit: int = 5) -> None:
+def keep_top_candidates(
+    candidates: list[SharpCandidate], candidate: SharpCandidate, limit: int = 5
+) -> None:
     candidates.append(candidate)
-    candidates.sort(key=lambda item: item.sharpness, reverse=True)
+    candidates.sort(
+        key=lambda item: item.sharpness * item.occlusion90 * item.occlusion30,
+        reverse=True,
+    )
     del candidates[limit:]
 
 
 def select_candidate(candidates: list[SharpCandidate]) -> SharpCandidate:
     print("\nTop sharp images:")
     for index, candidate in enumerate(candidates, start=1):
-        print(f"{index}: Sharpness {candidate.sharpness:.2f}, Brightness {candidate.brightness:.2f}, Elapsed {candidate.elapsed:.2f}s")
+        print(
+            f"{index}: Sharpness {candidate.sharpness:.2f}, Brightness {candidate.brightness:.2f}, Elapsed {candidate.elapsed:.2f}s, Occlusion90 {candidate.occlusion90:.2f}, Occlusion30 {candidate.occlusion30:.2f}"
+        )
 
     plt.ion()
     fig, axes = plt.subplots(1, len(candidates), figsize=(4 * len(candidates), 4))
     if len(candidates) == 1:
         axes = [axes]
 
-    for index, (axis, candidate) in enumerate(zip(axes, candidates, strict=False), start=1):
+    for index, (axis, candidate) in enumerate(
+        zip(axes, candidates, strict=False), start=1
+    ):
         axis.imshow(candidate.frame, cmap="gray")
         axis.set_title(str(index))
         axis.axis("off")
@@ -57,7 +69,9 @@ def select_candidate(candidates: list[SharpCandidate]) -> SharpCandidate:
 
     while True:
         try:
-            choice = input(f"Select image to continue analysis [1-{len(candidates)}] (or q to quit): ").strip()
+            choice = input(
+                f"Select image to continue analysis [1-{len(candidates)}] (or q to quit): "
+            ).strip()
             if choice.lower() == "q":
                 plt.close(fig)
                 raise SystemExit(0)
@@ -70,12 +84,14 @@ def select_candidate(candidates: list[SharpCandidate]) -> SharpCandidate:
                     return selected
 
             print("Invalid selection. Please enter a valid number from the list.")
-        except (KeyboardInterrupt):
+        except KeyboardInterrupt:
             continue
+
 
 latest_frame = None
 lock = threading.Lock()
 running = True
+
 
 def grab_frames(cap: VideoCapture):
     global latest_frame
@@ -133,10 +149,12 @@ def main():
         if not ok:
             continue
 
-        cv2.imshow("Frame", frame)
+        cv2.imshow(
+            "Frame", cv2.flip(frame, 1)
+        )  # Mirror for user-friendly camera preview
 
         iris_pipeline = iris.IRISPipeline()
-        
+
         start = time.time()
         raw_output = iris_pipeline.run(
             iris.IRImage(
@@ -159,12 +177,17 @@ def main():
             if cv2.waitKey(30) == ord("q"):
                 break
             continue
-        
+
         metadata = cast(dict[str, object], output["metadata"])
         sharpness = float(cast(float, metadata["sharpness_score"]))
+        occlusion90 = float(cast(float, metadata["occlusion90"]))
+        occlusion30 = float(cast(float, metadata["occlusion30"]))
+
         print(output)
 
-        print(f"Sharpness: {sharpness:.2f}, Brightness: {brightness:.2f}, Elapsed: {elapsed:.2f}s")
+        print(
+            f"Sharpness: {sharpness:.2f}, Brightness: {brightness:.2f}, Elapsed: {elapsed:.2f}s"
+        )
         candidate = SharpCandidate(
             frame=frame.copy(),
             iris_pipeline=iris_pipeline,
@@ -172,13 +195,15 @@ def main():
             sharpness=sharpness,
             brightness=brightness,
             elapsed=elapsed,
+            occlusion90=occlusion90,
+            occlusion30=occlusion30,
         )
         keep_top_candidates(top_candidates, candidate)
 
-        if sharpness > 461:
-            print("-"*50)
+        if sharpness > 461 and occlusion90 > 0.8 and occlusion30 > 0.9:
+            print("-" * 50)
             print("Found good image!")
-            print("-"*50)
+            print("-" * 50)
 
         if cv2.waitKey(30) == ord("q"):
             break
@@ -189,7 +214,7 @@ def main():
     if not top_candidates:
         print("No frames processed")
         exit(0)
-    
+
     selected_candidate = select_candidate(top_candidates)
     selected_output = selected_candidate.output
     selected_frame = selected_candidate.frame
@@ -197,13 +222,21 @@ def main():
     selected_template = cast(iris.IrisTemplate, selected_output["iris_template"])
     selected_metadata = cast(dict[str, object], selected_output["metadata"])
     selected_call_trace = cast(dict[str, object], selected_pipeline.call_trace)
-    selected_geometry = cast(iris.GeometryPolygons, selected_call_trace["geometry_estimation"])
-    selected_eye_orientation = cast(iris.EyeOrientation, selected_call_trace["eye_orientation"])
-    selected_eye_center = cast(iris.EyeCenters, selected_call_trace["eye_center_estimation"])
-    selected_normalized_iris = cast(iris.NormalizedIris, selected_call_trace["normalization"])
+    selected_geometry = cast(
+        iris.GeometryPolygons, selected_call_trace["geometry_estimation"]
+    )
+    selected_eye_orientation = cast(
+        iris.EyeOrientation, selected_call_trace["eye_orientation"]
+    )
+    selected_eye_center = cast(
+        iris.EyeCenters, selected_call_trace["eye_center_estimation"]
+    )
+    selected_normalized_iris = cast(
+        iris.NormalizedIris, selected_call_trace["normalization"]
+    )
 
     iris_visualizer = iris.visualisation.IRISVisualizer()
-    
+
     geometry_canvas = iris_visualizer.plot_all_geometry(
         ir_image=iris.IRImage(img_data=selected_frame, eye_side="right", image_id=None),
         geometry_polygons=selected_geometry,
@@ -213,7 +246,7 @@ def main():
     assert geometry_canvas is not None
 
     plt.show()
-    
+
     template_canvas = iris_visualizer.plot_iris_template(selected_template)
     assert template_canvas is not None
 
@@ -229,13 +262,13 @@ def main():
 
     db = Db()
 
-    
     if mode == "y" or mode == "Y":
         name = input("Enter a name: ")
-        db.replace(name, selected_template, cast(float, selected_metadata["sharpness_score"]))
+        db.replace(
+            name, selected_template, cast(float, selected_metadata["sharpness_score"])
+        )
 
     for eye in db.get_all_eye_templates():
-    
         matcher = iris.HammingDistanceMatcher()
 
         distance = matcher.run(selected_template, eye[0])
@@ -246,7 +279,6 @@ def main():
             print(f"------------- {eye[1]} - {distance}")
 
 
-
 @dataclass
 class Config:
     filename: str | None
@@ -254,22 +286,17 @@ class Config:
 
 def parse_args() -> Config:
     parser = argparse.ArgumentParser(description="CSC524 IRIS Recognition System")
-    
+
     _ = parser.add_argument(
-        "-f",
-        "--filename",
-        nargs="?",
-        help="Optional input filename"
+        "-f", "--filename", nargs="?", help="Optional input filename"
     )
 
     args = parser.parse_args()
     filename = cast(str | None, args.filename)
 
-
     if filename is not None and not Path(filename).exists():
         print(f"Error! Can't find file {filename}")
         exit()
-
 
     return Config(filename=filename)
 
@@ -279,19 +306,20 @@ def list_cameras():
 
     first_backend = True
     for backend in supported_backends:
-        first = True 
+        first = True
         for camera_info in enumerate_cameras(backend):
             if first:
                 if not first_backend:
                     print()
                 print(getBackendName(backend))
-                print("-"*20)
+                print("-" * 20)
                 first = False
                 first_backend = False
             print(f"{len(cameras)}: {camera_info}")
             cameras.append(camera_info)
 
     return cameras
+
 
 def select_camera():
     # List cameras
@@ -306,6 +334,7 @@ def select_camera():
         raise ValueError("Invalid camera selected")
 
     return cams[cam_id]
+
 
 if __name__ == "__main__":
     main()
